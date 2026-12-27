@@ -70,7 +70,7 @@ public final class CachedRegion implements ICachedRegion {
     /**
      * Has this region been modified since its most recent load or save
      */
-    private boolean hasUnsavedChanges;
+    private volatile boolean hasUnsavedChanges;
 
     CachedRegion(int x, int z, DimensionType dimension, ResourceKey<Level> dimensionId) {
         this.x = x;
@@ -109,6 +109,13 @@ public final class CachedRegion implements ICachedRegion {
             }
         }
         return res;
+    }
+
+    /**
+     * @return Whether there is something in this region that isn't on disk. Stays true if writing it failed.
+     */
+    final boolean hasUnsavedChanges() {
+        return hasUnsavedChanges;
     }
 
     public final synchronized void updateCachedChunk(int chunkX, int chunkZ, CachedChunk chunk) {

@@ -71,7 +71,12 @@ public final class BaritoneProvider implements IBaritoneProvider {
 
     @Override
     public synchronized boolean destroyBaritone(IBaritone baritone) {
-        return baritone != this.getPrimaryBaritone() && this.all.remove(baritone);
+        if (baritone == this.getPrimaryBaritone() || !this.all.remove(baritone)) {
+            return false;
+        }
+        // it doesn't get events anymore, so it would stay in its world forever
+        ((Baritone) baritone).getWorldProvider().closeWorld();
+        return true;
     }
 
     @Override

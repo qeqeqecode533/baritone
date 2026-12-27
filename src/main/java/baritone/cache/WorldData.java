@@ -17,7 +17,6 @@
 
 package baritone.cache;
 
-import baritone.Baritone;
 import baritone.api.cache.ICachedWorld;
 import baritone.api.cache.IWaypointCollection;
 import baritone.api.cache.IWorldData;
@@ -47,11 +46,15 @@ public class WorldData implements IWorldData {
         this.dimension = dimension;
     }
 
+    /**
+     * A Baritone enters this world. Every call needs a call to {@link #onClose()} later.
+     */
+    void onOpen() {
+        cache.open();
+    }
+
     public void onClose() {
-        Baritone.getExecutor().execute(() -> {
-            System.out.println("Started saving the world in a new thread");
-            cache.save();
-        });
+        cache.close();
     }
 
     @Override

@@ -91,21 +91,37 @@ public class WorldProvider implements IWorldProvider {
             } catch (IOException ignored) {}
 
             System.out.println("Baritone world data dir: " + worldDataDir);
+            final WorldData data;
             synchronized (worldCache) {
-                this.currentWorld = worldCache.computeIfAbsent(worldDataDir, d -> new WorldData(d, world.dimensionType(), world.dimension()));
+                // this stays in the map when the world is left, but then there is next to nothing in it. see CachedWorld.close
+                data = worldCache.computeIfAbsent(worldDataDir, d -> new WorldData(d, world.dimensionType(), world.dimension()));
             }
+            this.setCurrentWorld(data);
             this.mcWorld = ctx.world();
         });
     }
 
     public final void closeWorld() {
-        WorldData world = this.currentWorld;
-        this.currentWorld = null;
         this.mcWorld = null;
-        if (world == null) {
+        this.setCurrentWorld(null);
+    }
+
+    /**
+     * Other threads can get here too, through {@link #getCurrentWorld()}. The lock makes sure that every world we enter
+     * is left exactly once.
+     */
+    private synchronized void setCurrentWorld(WorldData world) {
+        WorldData previous = this.currentWorld;
+        if (previous == world) {
             return;
         }
-        world.onClose();
+        this.currentWorld = world;
+        if (world != null) {
+            world.onOpen();
+        }
+        if (previous != null) {
+            previous.onClose();
+        }
     }
 
     private Path getWorldDataDirectory(Path parent, Level world) {
@@ -143,7 +159,7 @@ public class WorldProvider implements IWorldProvider {
             } else {
                 //replaymod causes null currentServer and false singleplayer.
                 System.out.println("World seems to be a replay. Not loading Baritone cache.");
-                currentWorld = null;
+                setCurrentWorld(null);
                 mcWorld = ctx.world();
                 return Optional.empty();
             }

@@ -62,6 +62,9 @@ public final class CachedWorld implements ICachedWorld, Helper {
 
     /**
      * Held while a region is read from disk, so two threads don't load the same one. Not the lock on this.
+     * Also held while a packed chunk is put into its region and while the regions of a world that was left are dropped,
+     * so that no chunk goes into a region that was dropped a moment before.
+     * Whoever needs both locks takes this one first.
      */
     private final Object diskLock = new Object();
 
@@ -91,6 +94,26 @@ public final class CachedWorld implements ICachedWorld, Helper {
 
     private final ResourceKey<Level> dimensionId;
 
+    /**
+     * How many Baritones are in this world. This and the three below are only touched while holding the lock on this.
+     */
+    private int users;
+
+    /**
+     * Whether a thread is packing the chunks in the queue
+     */
+    private boolean packing;
+
+    /**
+     * Whether a thread is saving this world every 10 minutes
+     */
+    private boolean saving;
+
+    /**
+     * Whether that thread should save now instead of waiting any longer
+     */
+    private boolean saveNow;
+
     CachedWorld(Path directory, DimensionType dimension, ResourceKey<Level> dimensionId) {
         if (!Files.exists(directory)) {
             try {
@@ -102,27 +125,87 @@ public final class CachedWorld implements ICachedWorld, Helper {
         this.dimension = dimension;
         this.dimensionId = dimensionId;
         System.out.println("Cached world directory: " + directory);
-        Baritone.getExecutor().execute(new PackerThread());
-        Baritone.getExecutor().execute(() -> {
+    }
+
+    /**
+     * A Baritone enters this world. It has to call {@link #close()} when it leaves.
+     */
+    final synchronized void open() {
+        users++;
+        startSaving();
+    }
+
+    /**
+     * A Baritone leaves this world. That saves it. When nobody is left in it, everything that is on disk is dropped from
+     * RAM, and its threads end once there is nothing left to save.
+     */
+    final synchronized void close() {
+        users--;
+        requestSave();
+    }
+
+    private synchronized void requestSave() {
+        saveNow = true;
+        startSaving();
+        notifyAll();
+    }
+
+    private synchronized void startSaving() {
+        if (!saving) {
+            Baritone.getExecutor().execute(this::saveRegularly);
+            saving = true;
+        }
+    }
+
+    private void saveRegularly() {
+        // since a region only saves if it's been modified since its last save
+        // saving every 10 minutes means that once it's time to exit
+        // we'll only have a couple regions to save
+        long wait = 30000;
+        while (waitForNextSave(wait)) {
             try {
-                Thread.sleep(30000);
-                while (true) {
-                    // since a region only saves if it's been modified since its last save
-                    // saving every 10 minutes means that once it's time to exit
-                    // we'll only have a couple regions to save
-                    save();
-                    Thread.sleep(600000);
-                }
-            } catch (InterruptedException e) {
-                e.printStackTrace();
+                save();
+            } catch (Throwable th) {
+                // keep going, or this world would never be saved again
+                th.printStackTrace();
             }
-        });
+            wait = 600000;
+        }
+    }
+
+    /**
+     * @return false if this world was left and is on disk. Then the thread that saves it has to end.
+     */
+    private synchronized boolean waitForNextSave(long millis) {
+        // the packer asks for another save when it's done, and if writing failed we try again in 10 minutes
+        if (users == 0 && !saveNow && !packing && cachedRegions.values().stream().noneMatch(CachedRegion::hasUnsavedChanges)) {
+            saving = false;
+            return false;
+        }
+        try {
+            long end = System.nanoTime() / 1000000L + millis;
+            for (long left = millis; !saveNow && left > 0; left = end - System.nanoTime() / 1000000L) {
+                wait(left);
+            }
+        } catch (InterruptedException e) {
+            e.printStackTrace();
+            saving = false;
+            return false;
+        }
+        saveNow = false;
+        return true;
     }
 
     @Override
     public final void queueForPacking(LevelChunk chunk) {
         if (toPackMap.put(chunk.getPos(), chunk) == null) {
-            toPackQueue.add(chunk.getPos());
+            synchronized (this) {
+                toPackQueue.add(chunk.getPos());
+                if (!packing) {
+                    Baritone.getExecutor().execute(new PackerThread());
+                    packing = true;
+                }
+            }
         }
     }
 
@@ -171,8 +254,10 @@ public final class CachedWorld implements ICachedWorld, Helper {
     }
 
     private void updateCachedChunk(CachedChunk chunk) {
-        CachedRegion region = getOrCreateRegion(chunk.x >> 5, chunk.z >> 5);
-        region.updateCachedChunk(chunk.x & 31, chunk.z & 31, chunk);
+        synchronized (diskLock) {
+            CachedRegion region = getOrCreateRegion(chunk.x >> 5, chunk.z >> 5, true);
+            region.updateCachedChunk(chunk.x & 31, chunk.z & 31, chunk);
+        }
     }
 
     @Override
@@ -199,13 +284,37 @@ public final class CachedWorld implements ICachedWorld, Helper {
     }
 
     /**
-     * Delete regions that are too far from the player
+     * Delete regions that are too far from the player, or all that are on disk if nobody is in this world
      */
-    private synchronized void prune() {
+    private void prune() {
         if (!Baritone.settings().pruneRegionsFromRAM.value) {
             return;
         }
-        BlockPos pruneCenter = guessPosition();
+        if (Baritone.settings().chunkCaching.value && pruneIfLeft()) {
+            return;
+        }
+        // this may notice that a player changed worlds, and open and close them. so not while holding the lock on this one
+        prune(guessPosition());
+    }
+
+    /**
+     * Delete all regions that are on disk, if nobody is in this world. They are loaded again when somebody needs them.
+     *
+     * @return Whether nobody is in this world
+     */
+    private boolean pruneIfLeft() {
+        synchronized (diskLock) {
+            synchronized (this) {
+                if (users > 0) {
+                    return false;
+                }
+                cachedRegions.values().removeIf(region -> !region.hasUnsavedChanges());
+                return true;
+            }
+        }
+    }
+
+    private synchronized void prune(BlockPos pruneCenter) {
         for (CachedRegion region : allRegions()) {
             if (region == null) {
                 continue;
@@ -280,6 +389,14 @@ public final class CachedWorld implements ICachedWorld, Helper {
      * @return The region located at the specified coordinates
      */
     private CachedRegion getOrCreateRegion(int regionX, int regionZ) {
+        return getOrCreateRegion(regionX, regionZ, false);
+    }
+
+    /**
+     * @param modify Whether the region is going to be modified. If not, and nobody is in this world anymore, then it
+     *               isn't kept in RAM, because nobody would remove it.
+     */
+    private CachedRegion getOrCreateRegion(int regionX, int regionZ, boolean modify) {
         CachedRegion region = getRegion(regionX, regionZ);
         if (region != null) {
             return region;
@@ -295,7 +412,9 @@ public final class CachedWorld implements ICachedWorld, Helper {
             CachedRegion newRegion = new CachedRegion(regionX, regionZ, dimension, dimensionId);
             newRegion.load(this.directory);
             synchronized (this) {
-                cachedRegions.put(getRegionID(regionX, regionZ), newRegion);
+                if (modify || users > 0) {
+                    cachedRegions.put(getRegionID(regionX, regionZ), newRegion);
+                }
             }
             return newRegion;
         }
@@ -348,12 +467,26 @@ public final class CachedWorld implements ICachedWorld, Helper {
         return regionX <= REGION_MAX && regionX >= -REGION_MAX && regionZ <= REGION_MAX && regionZ >= -REGION_MAX;
     }
 
+    /**
+     * @return null if the queue is empty. Then the thread that packs has to end, the next chunk starts another one.
+     */
+    private synchronized ChunkPos nextToPack() {
+        ChunkPos pos = toPackQueue.poll();
+        if (pos == null) {
+            packing = false;
+            if (users == 0) {
+                requestSave(); // these chunks were still waiting when the world was left
+            }
+        }
+        return pos;
+    }
+
     private class PackerThread implements Runnable {
 
         public void run() {
-            while (true) {
+            ChunkPos pos;
+            while ((pos = nextToPack()) != null) {
                 try {
-                    ChunkPos pos = toPackQueue.take();
                     LevelChunk chunk = toPackMap.remove(pos);
                     if (chunk == null) {
                         // toPackMap has soft values, so the chunk can be collected while it waits in the queue
@@ -366,9 +499,6 @@ public final class CachedWorld implements ICachedWorld, Helper {
                     CachedChunk cached = ChunkPacker.pack(chunk);
                     CachedWorld.this.updateCachedChunk(cached);
                     //System.out.println("Processed chunk at " + chunk.x + "," + chunk.z);
-                } catch (InterruptedException e) {
-                    e.printStackTrace();
-                    break;
                 } catch (Throwable th) {
                     // in the case of an exception, keep consuming from the queue so as not to leak memory
                     th.printStackTrace();
