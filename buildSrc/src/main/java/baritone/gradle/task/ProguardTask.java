@@ -31,14 +31,18 @@ import xyz.wagyourtail.unimined.api.minecraft.MinecraftConfig;
 import java.io.File;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
 
 /**
  * @author Brady
@@ -122,6 +126,34 @@ public class ProguardTask extends BaritoneGradleTask {
         return toolchain;
     }
 
+    /**
+     * Since Java 24 a JDK can come without the jmods folder (JEP 493), like the one from Adoptium. Then the classes of the
+     * module are taken from the runtime image of that JDK instead.
+     */
+    private String javaModule(String name) throws Exception {
+        Path javaHome = getJavaLauncherForProguard().getMetadata().getInstallationPath().getAsFile().toPath();
+        if (Files.exists(javaHome.resolve("jmods").resolve(name + ".jmod"))) {
+            return "-libraryjars  <java.home>/jmods/" + name + ".jmod(!**.jar;!module-info.class)";
+        }
+        Path jar = getTemporaryFile(name + ".jar");
+        try (
+                FileSystem image = FileSystems.newFileSystem(URI.create("jrt:/"), Map.of("java.home", javaHome.toString()));
+                ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(jar))
+        ) {
+            Path module = image.getPath("modules", name);
+            List<Path> classes;
+            try (Stream<Path> files = Files.walk(module)) {
+                classes = files.filter(file -> file.toString().endsWith(".class") && !file.endsWith("module-info.class")).toList();
+            }
+            for (Path file : classes) {
+                out.putNextEntry(new ZipEntry(module.relativize(file).toString()));
+                Files.copy(file, out);
+                out.closeEntry();
+            }
+        }
+        return "-libraryjars '" + jar + "'";
+    }
+
     private void generateConfigs() throws Exception {
         Files.copy(getRootRelativeFile(PROGUARD_CONFIG_TEMPLATE), getTemporaryFile(PROGUARD_CONFIG_DEST), StandardCopyOption.REPLACE_EXISTING);
 
@@ -130,9 +162,9 @@ public class ProguardTask extends BaritoneGradleTask {
         template.add(0, "-injars '" + this.artifactPath.toString() + "'");
         template.add(1, "-outjars '" + this.getTemporaryFile(PROGUARD_EXPORT_PATH) + "'");
 
-        template.add(2, "-libraryjars  <java.home>/jmods/java.base.jmod(!**.jar;!module-info.class)");
-        template.add(3, "-libraryjars  <java.home>/jmods/java.desktop.jmod(!**.jar;!module-info.class)");
-        template.add(4, "-libraryjars  <java.home>/jmods/jdk.unsupported.jmod(!**.jar;!module-info.class)");
+        template.add(2, javaModule("java.base"));
+        template.add(3, javaModule("java.desktop"));
+        template.add(4, javaModule("jdk.unsupported"));
 
         {
             final Stream<File> libraries;
