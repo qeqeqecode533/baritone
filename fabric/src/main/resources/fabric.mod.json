@@ -4,13 +4,13 @@
   "version": "${version}",
 
   "name": "Baritone",
-  "description": "Google Maps for Blockgame",
+  "description": "Google Maps for Blockgame. This is a changed version (2026-12-27) that forgets the chunks of worlds you left once they are on disk. It is not made by the authors of Baritone or Meteor.",
   "authors": [
     "leijurv", "Brady"
   ],
   "contact": {
     "homepage": "https://github.com/cabaletta/baritone",
-    "sources": "https://github.com/cabaletta/baritone",
+    "sources": "https://github.com/qeqeqecode533/baritone/tree/26.2",
     "issues": "https://github.com/cabaletta/baritone/issues"
   },
 

@@ -1,5 +1,20 @@
 # Baritone
 
+> **This is a changed version**, branch `26.2`, changed on 2026-12-27. It is based on commit `a63a7aeaf2` of
+> [MeteorDevelopment/baritone](https://github.com/MeteorDevelopment/baritone), which is based on
+> [cabaletta/baritone](https://github.com/cabaletta/baritone). It is neither made nor supported by them. The license is
+> the same, LGPL-3.0. What is different:
+>
+> - The chunks of a world you left are dropped from memory once they are on disk. Baritone reads them again when it
+>   needs them. Before, they stayed until you closed the game: 364 MB after a tour of 17 worlds.
+> - The two threads that belong to a world end after you left it.
+> - Three fixes from `cabaletta/baritone`: regions are read from disk without blocking everybody else (`3fd0816c71`),
+>   far away regions are pruned correctly (`1d470411a3`), and no error when a chunk is gone before it was packed
+>   (`798a639aae`).
+>
+> Build it with `./gradlew build -Pmod_version=<version>`. The jar for Meteor is
+> `dist/baritone-api-fabric-<version>.jar`.
+
 <p align="center">
   <a href="https://github.com/cabaletta/baritone/releases/"><img src="https://img.shields.io/github/downloads/cabaletta/baritone/total.svg" alt="GitHub All Releases"/></a>
 </p>
