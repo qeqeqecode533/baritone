@@ -24,7 +24,6 @@ import baritone.api.cache.ICachedWorld;
 import baritone.api.cache.IWorldData;
 import baritone.api.utils.Helper;
 import com.google.common.cache.CacheBuilder;
-import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
@@ -57,8 +56,10 @@ public final class CachedWorld implements ICachedWorld, Helper {
 
     /**
      * A map of all of the cached regions.
+     * The type is on purpose not just Long2ObjectMap: Ad Astra Beyond looks for a field of that type to empty it after
+     * every save, which other versions of Baritone need. Here that would throw away regions that aren't on disk yet.
      */
-    private Long2ObjectMap<CachedRegion> cachedRegions = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<CachedRegion> cachedRegions = new Long2ObjectOpenHashMap<>();
 
     /**
      * Held while a region is read from disk, so two threads don't load the same one. Not the lock on this.
